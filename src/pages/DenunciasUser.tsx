@@ -1,30 +1,60 @@
 
-import { useState, useEffect } from "react";
-import styled from "styled-components";
+import { useState, useEffect, useRef } from "react";
+import styled, { keyframes } from "styled-components";
 import {
   FiUsers,
   FiCheckCircle,
   FiFileText,
   FiSearch,
   FiMonitor,
+  FiChevronRight,
 } from "react-icons/fi";
 import { DashboardLayout } from "../components/DashboardLayout";
+import { ModalLocalizacaoDenuncia } from "../components/ModalLocalizacaoDenuncia";
 import { api } from "../../service/api";
+
+const intervaloPadrao = 10_000;
+const tempoIndicadorAposResposta = 3_000;
+const intervaloConfigurado = import.meta.env.VITE_DENUNCIAS_REFRESH_INTERVAL_MS;
+const intervaloInformado = Number(intervaloConfigurado);
+const intervaloAtualizacao =
+  intervaloConfigurado === undefined || intervaloConfigurado === ""
+    ? intervaloPadrao
+    : Number.isInteger(intervaloInformado) && intervaloInformado > 0 && intervaloInformado <= 2_147_483_647
+      ? intervaloInformado
+      : intervaloPadrao;
+
+if (intervaloConfigurado && intervaloAtualizacao === intervaloPadrao && intervaloInformado !== intervaloPadrao) {
+  console.warn("VITE_DENUNCIAS_REFRESH_INTERVAL_MS inválido; usando 10000 ms.");
+}
 
 export type StatusDenuncia =
   | "ABERTA"
   | "EM_ANDAMENTO"
   | "FECHADA";
 
+export interface Endereco {
+  estado: string;
+  bairro: string;
+  rua: string;
+  cep: string;
+  numero: string;
+  enderecoFormatado: string;
+  latitude: number | null;
+  longitude: number | null;
+}
+
 export interface Denuncia {
   id: number;
   nomeUsuario: string;
   email: string;
-  endereco: string;
+  endereco: Endereco | null;
   contato: string;
   status: StatusDenuncia;
   descricao: string;
   dataDenuncia: string;
+  dataDenunciaFormatada: string;
+  horaDenuncia: string;
   atualizadoEm: string;
 }
 
@@ -41,9 +71,11 @@ export interface PaginaDenuncias {
 // LISTAR DENÚNCIAS
 export async function listarDenuncias(
   pagina = 0,
-  tamanho = 10
+  tamanho = 10,
+  signal?: AbortSignal
 ): Promise<PaginaDenuncias> {
   const response = await api.get("/denuncias/admin/todas", {
+    signal,
     params: {
       pagina,
       tamanho,
@@ -74,34 +106,71 @@ export function DenunciasUser() {
   const [statusFilter, setStatusFilter] = useState("TODOS");
 
   const [pagina, setPagina] = useState(0);
+  const [denunciaAberta, setDenunciaAberta] = useState<number | null>(null);
   const [totalPaginas, setTotalPaginas] = useState(0);
   const [totalDenuncias, setTotalDenuncias] = useState(0);
 
   const [loading, setLoading] = useState(true);
+  const [atualizando, setAtualizando] = useState(false);
   const [erro, setErro] = useState("");
-
-  // Busca as denúncias no backend
-  async function carregarDenuncias() {
-    try {
-      setLoading(true);
-      setErro("");
-
-      const resposta = await listarDenuncias(pagina, 10);
-
-      setDenuncias(resposta.content);
-      setTotalPaginas(resposta.totalPages);
-      setTotalDenuncias(resposta.totalElements);
-
-    } catch (error) {
-      console.error("Erro ao buscar denúncias:", error);
-      setErro("Não foi possível carregar as denúncias.");
-    } finally {
-      setLoading(false);
-    }
-  }
+  const versaoStatus = useRef(0);
 
   useEffect(() => {
-    carregarDenuncias();
+    const controller = new AbortController();
+    let emAndamento = false;
+    let timerIndicador: number | undefined;
+
+    async function carregarDenuncias(inicial: boolean) {
+      if (emAndamento) return;
+      emAndamento = true;
+      const versaoAoIniciar = versaoStatus.current;
+      window.clearTimeout(timerIndicador);
+      if (inicial) {
+        setLoading(true);
+        setAtualizando(false);
+      } else {
+        setAtualizando(true);
+      }
+
+      try {
+        const resposta = await listarDenuncias(pagina, 10, controller.signal);
+        if (controller.signal.aborted) return;
+        if (versaoAoIniciar === versaoStatus.current) {
+          setDenuncias(resposta.content);
+          setTotalPaginas(resposta.totalPages);
+          setTotalDenuncias(resposta.totalElements);
+        }
+        setErro("");
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        console.error("Erro ao buscar denúncias:", error);
+        setErro(inicial
+          ? "Não foi possível carregar as denúncias."
+          : "Não foi possível atualizar as denúncias.");
+      } finally {
+        emAndamento = false;
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          if (!inicial) {
+            timerIndicador = window.setTimeout(
+              () => setAtualizando(false),
+              tempoIndicadorAposResposta
+            );
+          }
+        }
+      }
+    }
+
+    void carregarDenuncias(true);
+    const timer = window.setInterval(() => {
+      void carregarDenuncias(false);
+    }, intervaloAtualizacao);
+
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(timerIndicador);
+      controller.abort();
+    };
   }, [pagina]);
 
   // Atualiza o status de uma denúncia
@@ -115,6 +184,7 @@ export function DenunciasUser() {
         novoStatus
       );
 
+      versaoStatus.current += 1;
       setDenuncias((anteriores) =>
         anteriores.map((denuncia) =>
           denuncia.id === id ? denunciaAtualizada : denuncia
@@ -132,7 +202,7 @@ export function DenunciasUser() {
     const correspondePesquisa =
       denuncia.nomeUsuario.toLowerCase().includes(search.toLowerCase()) ||
       denuncia.email.toLowerCase().includes(search.toLowerCase()) ||
-      denuncia.endereco.toLowerCase().includes(search.toLowerCase());
+      (denuncia.endereco?.enderecoFormatado ?? "").toLowerCase().includes(search.toLowerCase());
 
     const correspondeStatus =
       statusFilter === "TODOS" ||
@@ -211,6 +281,13 @@ export function DenunciasUser() {
           <TableHeader>
             <h2>Todas as denúncias</h2>
 
+            {atualizando && (
+              <IndicadorAtualizacao role="status">
+                <Spinner aria-hidden="true" />
+                Atualizando...
+              </IndicadorAtualizacao>
+            )}
+
             <Filters>
               <SearchContainer>
                 <FiSearch />
@@ -243,23 +320,45 @@ export function DenunciasUser() {
                   <th>Contato</th>
                   <th>Email</th>
                   {/* <th>Auxílio</th> */}
-                  <th>Descrição</th>
+                  <th>Data</th>
+                  <th>Hora</th>
                   <th>Status</th>
                 </tr>
               </thead>
 
               <tbody>
                 {denunciasFiltradas.map((denuncia) => (
-                  <tr key={denuncia.id}>
-                    <td>{denuncia.nomeUsuario}</td>
-                    <td>{denuncia.endereco || "Não informado"}</td>
+                  <LinhaDenuncia
+                    key={denuncia.id}
+                    onClick={(event) => {
+                      event.currentTarget.querySelector("button")?.focus();
+                      setDenunciaAberta(denuncia.id);
+                    }}
+                  >
+                    <td>
+                      <BotaoLocalizacao
+                        type="button"
+                        aria-haspopup="dialog"
+                        aria-label={`Abrir localização da denúncia de ${denuncia.nomeUsuario}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setDenunciaAberta(denuncia.id);
+                        }}
+                      >
+                        <FiChevronRight />
+                        {denuncia.nomeUsuario}
+                      </BotaoLocalizacao>
+                    </td>
+                    <td>{denuncia.endereco?.enderecoFormatado || "Não informado"}</td>
                     <td>{denuncia.contato || "Não informado"}</td>
                     <td>{denuncia.email}</td>
-                    <td>{denuncia.descricao || "Sem descrição"}</td>
+                    <td>{denuncia.dataDenunciaFormatada || "Não informado"}</td>
+                    <td>{denuncia.horaDenuncia || "Não informado"}</td>
 
                     <td>
                       <StatusSelect
                         value={denuncia.status}
+                        onClick={(event) => event.stopPropagation()}
                         onChange={(e) =>
                           alterarStatus(
                             denuncia.id,
@@ -272,12 +371,12 @@ export function DenunciasUser() {
                         <option value="FECHADA">Fechada</option>
                       </StatusSelect>
                     </td>
-                  </tr>
+                  </LinhaDenuncia>
                 ))}
 
                 {denunciasFiltradas.length === 0 && (
                   <tr>
-                    <td colSpan={6}>
+                    <td colSpan={7}>
                       <EmptyMessage>
                         Nenhuma denúncia encontrada.
                       </EmptyMessage>
@@ -301,7 +400,10 @@ export function DenunciasUser() {
             <Pagination>
               <PageButton
                 disabled={pagina === 0}
-                onClick={() => setPagina((p) => p - 1)}
+                onClick={() => {
+                  setDenunciaAberta(null);
+                  setPagina((p) => p - 1);
+                }}
               >
                 {"<"}
               </PageButton>
@@ -312,13 +414,23 @@ export function DenunciasUser() {
 
               <PageButton
                 disabled={pagina + 1 >= totalPaginas}
-                onClick={() => setPagina((p) => p + 1)}
+                onClick={() => {
+                  setDenunciaAberta(null);
+                  setPagina((p) => p + 1);
+                }}
               >
                 {">"}
               </PageButton>
             </Pagination>
           </TableFooter>
         </TableCard>
+        {denuncias.filter((denuncia) => denuncia.id === denunciaAberta).map((denuncia) => (
+          <ModalLocalizacaoDenuncia
+            key={denuncia.id}
+            denuncia={denuncia}
+            fechar={() => setDenunciaAberta(null)}
+          />
+        ))}
       </PageContainer>
     </DashboardLayout>
   );
@@ -434,6 +546,27 @@ const TableHeader = styled.div`
   }
 `;
 
+const IndicadorAtualizacao = styled.span`
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #777;
+  font-size: 0.75rem;
+`;
+
+const girar = keyframes`
+  to { transform: rotate(360deg); }
+`;
+
+const Spinner = styled.span`
+  width: 14px;
+  height: 14px;
+  border: 2px solid #e5e5e5;
+  border-top-color: #b68ab0;
+  border-radius: 50%;
+  animation: ${girar} 0.8s linear infinite;
+`;
+
 const Filters = styled.div`
   display: flex;
   align-items: center;
@@ -517,6 +650,30 @@ const Table = styled.table`
 
   tbody tr:last-child td {
     border-bottom: none;
+  }
+`;
+
+const LinhaDenuncia = styled.tr`
+  cursor: pointer;
+
+  &:hover {
+    background: #f9f6f9;
+  }
+`;
+
+const BotaoLocalizacao = styled.button`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid #b68ab0;
+    outline-offset: 3px;
   }
 `;
 
