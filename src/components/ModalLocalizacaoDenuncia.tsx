@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import styled from "styled-components";
 import { FiExternalLink, FiMapPin, FiX } from "react-icons/fi";
 import type { Denuncia, StatusDenuncia } from "../pages/DenunciasUser";
+import { AudiosDenuncia } from "./AudiosDenuncia";
 import { MapaDenuncia } from "./MapaDenuncia";
 
 interface Props {
@@ -91,7 +92,9 @@ export function ModalLocalizacaoDenuncia({ denuncia, fechar }: Props) {
           )}
         </Informacoes>
       </ConteudoSuperior>
-      <AreaInferior />
+      <AreaInferior>
+        <AudiosDenuncia denunciaId={denuncia.id} />
+      </AreaInferior>
     </Modal>
   );
 }

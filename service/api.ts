@@ -1,5 +1,6 @@
 import axios from "axios";
 import type { News } from "../src/pages/Publicacoes";
+import type { AudioDenuncia, RespostaAudiosDenuncia } from "../src/components/AudiosDenuncia";
 
 //endpoint para login 
 export const api = axios.create({
@@ -179,4 +180,24 @@ export async function atualizarDenuncia(
 
     return response.data;
 
+}
+// LISTAR ÁUDIOS DA DENÚNCIA
+export async function listarAudiosDenuncia(
+  denunciaId: number,
+  signal?: AbortSignal
+): Promise<RespostaAudiosDenuncia> {
+  const response = await api.get(`/denuncias/${denunciaId}/audios`, { signal });
+  return response.data;
+}
+
+// REENVIAR TRECHO DE ÁUDIO PARA ANÁLISE
+export async function reprocessarAudio(denunciaId: number, audioId: string): Promise<AudioDenuncia> {
+  const response = await api.post(`/denuncias/${denunciaId}/audios/${audioId}/reprocessar`);
+  return response.data;
+}
+
+// O endpoint do arquivo exige token, então o áudio é baixado pelo axios e tocado a partir de um blob.
+export async function baixarAudio(urlArquivo: string): Promise<Blob> {
+  const response = await api.get(urlArquivo, { responseType: "blob" });
+  return response.data;
 }
